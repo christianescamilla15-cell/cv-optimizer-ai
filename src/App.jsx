@@ -579,165 +579,622 @@ function analyzeCVvsJob(cvText, jobText, language) {
 }
 
 // ─────────────────────────────────────────────
-// CV OPTIMIZER
+// CV PARSER — Extracts structured data from CV text
 // ─────────────────────────────────────────────
-function generateOptimizedCV(cvText, jobText, jobKeywords, strengths, weaknesses, language) {
-  const isES = language === 'es';
-  const lines = cvText.split('\n');
-  const optimizedLines = [];
-  const missingSkills = weaknesses.filter((w) => w.type === 'skill').map((w) => w.keyword);
-  const matchedSkills = strengths.filter((s) => s.type === 'skill').map((s) => s.keyword);
-  const allRelevantSkills = [...matchedSkills, ...missingSkills.slice(0, 5)];
+const SECTION_PATTERNS = {
+  profile: /^(perfil\s*profesional|perfil|resumen\s*profesional|resumen|summary|professional\s*summary|professional\s*profile|profile|about\s*me|about|acerca|objetivo|objective)\s*:?\s*$/i,
+  experience: /^(experiencia\s*laboral|experiencia\s*profesional|experiencia|experience|work\s*experience|professional\s*experience|employment|empleo|historial\s*laboral|historial)\s*:?\s*$/i,
+  projects: /^(proyectos|projects|personal\s*projects|proyectos\s*personales|proyectos\s*destacados|key\s*projects)\s*:?\s*$/i,
+  education: /^(educaci[oó]n|formaci[oó]n\s*acad[eé]mica|formaci[oó]n|education|academic\s*background|studies|estudios)\s*:?\s*$/i,
+  skills: /^(habilidades\s*t[eé]cnicas|habilidades|skills|technical\s*skills|competencias\s*t[eé]cnicas|competencias|technologies|tecnolog[ií]as|tools|herramientas|tech\s*stack)\s*:?\s*$/i,
+  languages: /^(idiomas|languages)\s*:?\s*$/i,
+  certifications: /^(certificaciones|certifications|courses|cursos|certificates)\s*:?\s*$/i,
+  competencies: /^(competencias\s*clave|key\s*competencies|soft\s*skills|habilidades\s*blandas)\s*:?\s*$/i,
+};
 
-  // Try to detect sections
-  const sectionHeaders = {
-    profile: /^(profile|perfil|resumen|summary|about|acerca|objetivo|objective)/i,
-    experience: /^(experience|experiencia|work|empleo|historial|employment)/i,
-    education: /^(education|educaci[oó]n|formaci[oó]n|studies|estudios|academic)/i,
-    skills: /^(skills|habilidades|competencias|technologies|tecnolog[ií]as|tools|herramientas)/i,
-    languages: /^(languages|idiomas)/i,
-    certifications: /^(certifications|certificaciones|courses|cursos)/i,
+function parseCV(text) {
+  // Pre-process: insert line breaks before known section headers in unstructured text
+  const sectionNames = [
+    'perfil profesional', 'professional profile', 'profile', 'perfil',
+    'resumen profesional', 'professional summary', 'summary', 'about me',
+    'experiencia laboral', 'experiencia profesional', 'experiencia',
+    'work experience', 'professional experience', 'experience', 'employment',
+    'proyectos relevantes', 'proyectos destacados', 'proyectos personales',
+    'proyectos', 'projects', 'personal projects', 'key projects',
+    'habilidades técnicas', 'habilidades', 'technical skills', 'skills',
+    'competencias técnicas', 'competencias', 'technologies', 'tech stack',
+    'herramientas', 'tools',
+    'educación', 'formación académica', 'formación', 'education',
+    'academic background', 'studies', 'estudios',
+    'idiomas', 'languages',
+    'certificaciones', 'certifications', 'courses', 'cursos',
+    'competencias clave', 'key competencies', 'soft skills', 'habilidades blandas',
+  ];
+
+  let processed = text;
+  for (const name of sectionNames) {
+    // Insert line breaks before section headers that are stuck to preceding text
+    const regex = new RegExp(`([.!?\\s])\\s*(${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})\\b`, 'gi');
+    processed = processed.replace(regex, '$1\n\n$2');
+  }
+
+  const lines = processed.split('\n');
+  const result = {
+    name: '',
+    title: '',
+    contact: { phone: '', email: '', location: '', portfolio: '', github: '', linkedin: '' },
+    profile: '',
+    experience: [],
+    projects: [],
+    skills: {},
+    education: [],
+    languages: '',
+    competencies: [],
+    rawSections: {},
   };
 
-  let currentSection = 'header';
-  let profileFound = false;
-  let skillsFound = false;
-  let addedOptimizedProfile = false;
-  let addedOptimizedSkills = false;
-  const changes = []; // track changes for highlighting
-
+  // Pass 1: Extract name, title, contact from the header (before first section)
+  let firstSectionIdx = lines.length;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
-    // Detect section changes
-    for (const [section, pattern] of Object.entries(sectionHeaders)) {
+    const trimmed = lines[i].trim();
+    for (const pattern of Object.values(SECTION_PATTERNS)) {
       if (pattern.test(trimmed)) {
-        currentSection = section;
-        if (section === 'profile') profileFound = true;
-        if (section === 'skills') skillsFound = true;
+        firstSectionIdx = i;
         break;
       }
     }
-
-    if (currentSection === 'profile' && !addedOptimizedProfile && trimmed.length > 0 && !sectionHeaders.profile.test(trimmed)) {
-      // Replace the profile/summary content with an optimized version
-      // Collect all profile lines
-      const profileLines = [line];
-      let j = i + 1;
-      while (j < lines.length) {
-        const nextTrimmed = lines[j].trim();
-        let isNextSection = false;
-        for (const pattern of Object.values(sectionHeaders)) {
-          if (pattern.test(nextTrimmed)) { isNextSection = true; break; }
-        }
-        if (isNextSection || (nextTrimmed === '' && j > i + 1)) break;
-        profileLines.push(lines[j]);
-        j++;
-      }
-
-      // Generate optimized profile
-      const topSkills = allRelevantSkills.slice(0, 8);
-      const originalProfile = profileLines.join(' ').trim();
-      let optimizedProfile;
-      if (isES) {
-        optimizedProfile = `Profesional con experiencia en ${topSkills.slice(0, 4).join(', ')}. ${originalProfile} Competencias clave: ${topSkills.join(', ')}.`;
-      } else {
-        optimizedProfile = `Professional with experience in ${topSkills.slice(0, 4).join(', ')}. ${originalProfile} Key competencies: ${topSkills.join(', ')}.`;
-      }
-
-      optimizedLines.push(optimizedProfile);
-      changes.push({ line: optimizedLines.length, type: 'modified' });
-      addedOptimizedProfile = true;
-      i = j - 1; // skip consumed lines
-      continue;
-    }
-
-    if (currentSection === 'skills' && !addedOptimizedSkills && trimmed.length > 0 && !sectionHeaders.skills.test(trimmed)) {
-      // Collect existing skills lines
-      const skillLines = [line];
-      let j = i + 1;
-      while (j < lines.length) {
-        const nextTrimmed = lines[j].trim();
-        let isNextSection = false;
-        for (const pattern of Object.values(sectionHeaders)) {
-          if (pattern.test(nextTrimmed)) { isNextSection = true; break; }
-        }
-        if (isNextSection) break;
-        if (nextTrimmed.length > 0) skillLines.push(lines[j]);
-        j++;
-      }
-
-      // Reorder: matched skills first, then existing, then add missing
-      const existingSkillText = skillLines.join(' ');
-      const orderedSkills = [];
-      // First: matched skills from job
-      matchedSkills.forEach((s) => {
-        orderedSkills.push(s.charAt(0).toUpperCase() + s.slice(1));
-      });
-      // Then add any from original not yet included
-      const originalTokens = existingSkillText.split(/[,•\-|\/]+/).map((t) => t.trim()).filter((t) => t.length > 1);
-      originalTokens.forEach((t) => {
-        if (!orderedSkills.some((os) => areSynonyms(os, t))) {
-          orderedSkills.push(t);
-        }
-      });
-      // Add missing skills (marked)
-      const addedNew = [];
-      missingSkills.slice(0, 5).forEach((ms) => {
-        const cap = ms.charAt(0).toUpperCase() + ms.slice(1);
-        if (!orderedSkills.some((os) => areSynonyms(os, ms))) {
-          orderedSkills.push(cap);
-          addedNew.push(cap);
-        }
-      });
-
-      optimizedLines.push(orderedSkills.join(' | '));
-      changes.push({ line: optimizedLines.length, type: 'modified' });
-      if (addedNew.length > 0) {
-        const note = isES
-          ? `[+ Agregadas: ${addedNew.join(', ')}]`
-          : `[+ Added: ${addedNew.join(', ')}]`;
-        optimizedLines.push(note);
-        changes.push({ line: optimizedLines.length, type: 'added' });
-      }
-      addedOptimizedSkills = true;
-      i = j - 1;
-      continue;
-    }
-
-    optimizedLines.push(line);
+    if (firstSectionIdx < lines.length) break;
   }
 
-  // If no profile section was found, add one at the top after the first line (name)
-  if (!profileFound) {
-    const topSkills = allRelevantSkills.slice(0, 8);
-    const profileText = isES
-      ? `\nPerfil Profesional\n${`Profesional con experiencia en ${topSkills.slice(0, 4).join(', ')}. Competencias clave incluyen ${topSkills.join(', ')}.`}`
-      : `\nProfessional Profile\n${`Professional with experience in ${topSkills.slice(0, 4).join(', ')}. Key competencies include ${topSkills.join(', ')}.`}`;
-    optimizedLines.splice(1, 0, profileText);
-    changes.push({ line: 2, type: 'added' });
-    changes.push({ line: 3, type: 'added' });
+  const headerLines = lines.slice(0, firstSectionIdx).map(l => l.trim()).filter(l => l.length > 0);
+
+  // Extract contact info from header lines
+  const emailRegex = /[\w.+-]+@[\w.-]+\.\w+/;
+  const phoneRegex = /(\+?\d[\d\s\-().]{7,15}\d)/;
+  const urlRegex = /(https?:\/\/[^\s,|]+|(?:www\.)[^\s,|]+)/gi;
+  const githubRegex = /github\.com\/[\w\-]+/i;
+  const linkedinRegex = /linkedin\.com\/in\/[\w\-]+/i;
+  const portfolioRegex = /(portfolio|portafolio|[\w\-]+\.(com|io|dev|me|net|org))/i;
+
+  const contactLines = [];
+  const nonContactHeaderLines = [];
+
+  for (const hl of headerLines) {
+    const hasEmail = emailRegex.test(hl);
+    const hasPhone = phoneRegex.test(hl);
+    const hasUrl = urlRegex.test(hl);
+    const hasPipe = hl.includes('|') && (hasEmail || hasPhone || hasUrl || hl.split('|').length >= 3);
+
+    if (hasEmail || hasPhone || (hasPipe && hl.length < 200)) {
+      contactLines.push(hl);
+    } else {
+      nonContactHeaderLines.push(hl);
+    }
   }
 
-  // If no skills section, add one
-  if (!skillsFound) {
-    const header = isES ? '\nHabilidades T\u00e9cnicas' : '\nTechnical Skills';
-    const allSkills = [...matchedSkills.map((s) => s.charAt(0).toUpperCase() + s.slice(1))];
-    missingSkills.slice(0, 5).forEach((ms) => {
-      const cap = ms.charAt(0).toUpperCase() + ms.slice(1);
-      if (!allSkills.some((s) => areSynonyms(s, ms))) allSkills.push(cap);
+  // Name = first non-contact header line
+  if (nonContactHeaderLines.length > 0) {
+    result.name = nonContactHeaderLines[0];
+  }
+  // Title = second non-contact header line (if it looks like a title)
+  if (nonContactHeaderLines.length > 1) {
+    const candidate = nonContactHeaderLines[1];
+    if (candidate.length < 120) {
+      result.title = candidate;
+    }
+  }
+
+  // Parse contact info
+  const allContactText = contactLines.join(' | ');
+  const emailMatch = allContactText.match(emailRegex);
+  if (emailMatch) result.contact.email = emailMatch[0];
+
+  const phoneMatch = allContactText.match(phoneRegex);
+  if (phoneMatch) result.contact.phone = phoneMatch[1].trim();
+
+  // URLs
+  const urls = allContactText.match(/(?:https?:\/\/)?(?:www\.)?[^\s,|]+\.[^\s,|]+/gi) || [];
+  for (const u of urls) {
+    if (githubRegex.test(u)) result.contact.github = u;
+    else if (linkedinRegex.test(u)) result.contact.linkedin = u;
+    else if (!emailRegex.test(u) && portfolioRegex.test(u) && !result.contact.portfolio) result.contact.portfolio = u;
+  }
+
+  // Location: anything in contactLines that's not email/phone/url, often a city name
+  const contactParts = allContactText.split(/[|·•,]/).map(p => p.trim());
+  for (const part of contactParts) {
+    if (!part) continue;
+    if (emailRegex.test(part) || phoneRegex.test(part) || /https?:\/\//.test(part) || githubRegex.test(part) || linkedinRegex.test(part)) continue;
+    if (/(ciudad|cdmx|mexico|m[eé]xico|remote|remoto|san\s|new\s|los\s|bogot|lima|buenos|madrid|barcelona|london|berlin|[A-Z][a-z]+,\s*[A-Z]{2})/i.test(part)) {
+      result.contact.location = part;
+      break;
+    }
+  }
+  // Fallback: check non-contact header lines for location patterns
+  if (!result.contact.location) {
+    for (const hl of nonContactHeaderLines.slice(1)) {
+      if (/(ciudad|cdmx|mexico|m[eé]xico|remote|remoto|[A-Z][a-z]+,\s*[A-Z]{2})/i.test(hl) && hl.length < 60) {
+        result.contact.location = hl;
+        break;
+      }
+    }
+  }
+
+  // Pass 2: Split into sections
+  let currentSection = null;
+  let currentContent = [];
+  const sections = [];
+
+  for (let i = firstSectionIdx; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    let foundSection = null;
+    for (const [sectionName, pattern] of Object.entries(SECTION_PATTERNS)) {
+      if (pattern.test(trimmed)) {
+        foundSection = sectionName;
+        break;
+      }
+    }
+    if (foundSection) {
+      if (currentSection) {
+        sections.push({ name: currentSection, lines: currentContent });
+      }
+      currentSection = foundSection;
+      currentContent = [];
+    } else if (currentSection) {
+      currentContent.push(lines[i]);
+    }
+  }
+  if (currentSection) {
+    sections.push({ name: currentSection, lines: currentContent });
+  }
+
+  // Pass 3: Parse each section
+  for (const section of sections) {
+    const contentLines = section.lines.map(l => l.trim()).filter(l => l.length > 0);
+    result.rawSections[section.name] = contentLines.join('\n');
+
+    switch (section.name) {
+      case 'profile': {
+        result.profile = contentLines.join(' ');
+        break;
+      }
+      case 'experience': {
+        // Detect entries: lines that look like "Role - Company (Date)" or "Role — Company | Date"
+        const entries = [];
+        let currentEntry = null;
+
+        for (const cl of contentLines) {
+          const isBullet = /^[-•*]\s/.test(cl);
+          if (!isBullet) {
+            // Check if it looks like a role/company line
+            const dateMatch = cl.match(/\(?\s*(\d{4})\s*[-–—]\s*(present|actual|actualidad|\d{4})\s*\)?/i) ||
+                              cl.match(/\|?\s*([A-Z][a-z]{2,8}\s+\d{4})\s*[-–—]\s*(Present|Actual|Actualidad|[A-Z][a-z]{2,8}\s+\d{4})/i);
+            if (dateMatch || (/[-–—|]/.test(cl) && cl.length < 120 && !cl.startsWith('[')) ) {
+              // This is a new entry header
+              if (currentEntry) entries.push(currentEntry);
+              // Try to split role and company
+              let role = '', company = '', period = '';
+              if (dateMatch) {
+                period = dateMatch[0].replace(/^\|?\s*/, '').replace(/[()]/g, '').trim();
+                const beforeDate = cl.substring(0, cl.indexOf(dateMatch[0])).trim().replace(/\|?\s*$/, '').trim();
+                const parts = beforeDate.split(/\s*[-–—]\s*|\s*\|\s*/);
+                if (parts.length >= 2) {
+                  role = parts[0].trim();
+                  company = parts.slice(1).join(' — ').trim();
+                } else {
+                  role = beforeDate;
+                }
+              } else {
+                const parts = cl.split(/\s*[-–—]\s*|\s*\|\s*/);
+                if (parts.length >= 2) {
+                  role = parts[0].trim();
+                  company = parts.slice(1).join(' — ').trim();
+                } else {
+                  role = cl;
+                }
+              }
+              currentEntry = { role, company, period, bullets: [] };
+            } else if (currentEntry) {
+              // Non-bullet, non-header line under an entry — might be a description line
+              if (cl.length > 20) {
+                currentEntry.bullets.push(cl);
+              }
+            } else {
+              // First content line might be a role without clear formatting
+              currentEntry = { role: cl, company: '', period: '', bullets: [] };
+            }
+          } else if (currentEntry) {
+            currentEntry.bullets.push(cl.replace(/^[-•*]\s*/, ''));
+          } else {
+            // Bullet before any entry — create a generic entry
+            currentEntry = { role: '', company: '', period: '', bullets: [cl.replace(/^[-•*]\s*/, '')] };
+          }
+        }
+        if (currentEntry) entries.push(currentEntry);
+        result.experience = entries;
+        break;
+      }
+      case 'projects': {
+        const entries = [];
+        let currentEntry = null;
+        for (const cl of contentLines) {
+          const isBullet = /^[-•*]\s/.test(cl);
+          if (!isBullet && cl.length < 120) {
+            if (currentEntry) entries.push(currentEntry);
+            // Try to extract project name and stack
+            const parts = cl.split(/\s*[-–—|]\s*/);
+            currentEntry = {
+              name: parts[0]?.trim() || cl,
+              stack: parts.length > 1 ? parts.slice(1).join(' | ').trim() : '',
+              bullets: [],
+              demo: '',
+            };
+            // Check for URL in the line
+            const urlMatch = cl.match(/(https?:\/\/[^\s,|]+)/);
+            if (urlMatch) currentEntry.demo = urlMatch[1];
+          } else if (currentEntry) {
+            const bulletText = cl.replace(/^[-•*]\s*/, '');
+            const urlMatch = bulletText.match(/(https?:\/\/[^\s,|]+)/);
+            if (urlMatch && !currentEntry.demo) currentEntry.demo = urlMatch[1];
+            currentEntry.bullets.push(bulletText);
+          }
+        }
+        if (currentEntry) entries.push(currentEntry);
+        result.projects = entries;
+        break;
+      }
+      case 'skills': {
+        // Try to detect categorized skills (Category: skill1, skill2) or flat list
+        const flatSkills = [];
+        for (const cl of contentLines) {
+          const categoryMatch = cl.match(/^(.+?):\s*(.+)$/);
+          if (categoryMatch) {
+            const cat = categoryMatch[1].trim();
+            const skills = categoryMatch[2].split(/[,|•·]/).map(s => s.trim()).filter(s => s);
+            result.skills[cat] = skills;
+          } else {
+            // Flat list of skills
+            const skills = cl.split(/[,|•·\/]/).map(s => s.trim()).filter(s => s.length > 0);
+            flatSkills.push(...skills);
+          }
+        }
+        if (flatSkills.length > 0 && Object.keys(result.skills).length === 0) {
+          result.skills['General'] = flatSkills;
+        } else if (flatSkills.length > 0) {
+          result.skills['Otros'] = flatSkills;
+        }
+        break;
+      }
+      case 'education': {
+        const entries = [];
+        for (const cl of contentLines) {
+          const dateMatch = cl.match(/\(?\s*(\d{4})\s*[-–—]\s*(\d{4}|present|actual|actualidad)\s*\)?/i);
+          let period = '', institution = '', program = '';
+          if (dateMatch) {
+            period = dateMatch[0].replace(/[()]/g, '').trim();
+            const beforeDate = cl.substring(0, cl.indexOf(dateMatch[0])).trim().replace(/[-–—|,]\s*$/, '').trim();
+            const parts = beforeDate.split(/\s*[-–—]\s*|\s*[,]\s*/);
+            if (parts.length >= 2) {
+              program = parts[0].trim();
+              institution = parts.slice(1).join(', ').trim();
+            } else {
+              program = beforeDate;
+            }
+          } else {
+            const parts = cl.split(/\s*[-–—]\s*|\s*[|]\s*/);
+            program = parts[0]?.trim() || cl;
+            institution = parts.length > 1 ? parts.slice(1).join(' - ').trim() : '';
+          }
+          if (program || institution) {
+            entries.push({ period, institution, program });
+          }
+        }
+        result.education = entries;
+        break;
+      }
+      case 'languages': {
+        result.languages = contentLines.join(', ');
+        break;
+      }
+      case 'competencies': {
+        result.competencies = [];
+        for (const cl of contentLines) {
+          const items = cl.split(/[,|•·]/).map(s => s.trim()).filter(s => s);
+          result.competencies.push(...items);
+        }
+        break;
+      }
+      case 'certifications': {
+        // Store as-is
+        result.rawSections.certifications = contentLines.join('\n');
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return result;
+}
+
+// ─────────────────────────────────────────────
+// CV OPTIMIZER — Returns structured data
+// ─────────────────────────────────────────────
+function extractSkillsFromRawText(text) {
+  const found = [];
+  const seen = new Set();
+  SYNONYM_GROUPS.forEach((group) => {
+    for (const term of group) {
+      const regex = new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      if (regex.test(text)) {
+        const canonical = group[0];
+        if (!seen.has(canonical)) {
+          seen.add(canonical);
+          found.push(canonical.charAt(0).toUpperCase() + canonical.slice(1));
+        }
+        break;
+      }
+    }
+  });
+  return found;
+}
+
+function extractExperienceFromRawText(text) {
+  const entries = [];
+  // Match patterns like "Role - Company (2020-2024)" or "Role | Company | Ene 2025 - Present"
+  const datePatterns = [
+    /(.{5,60}?)\s*[-–—|]\s*(.{3,60}?)\s*\(?\s*(\d{4})\s*[-–—]\s*(present|actual|actualidad|\d{4})\s*\)?/gi,
+    /(.{5,60}?)\s*[-–—|]\s*(.{3,60}?)\s*\|?\s*([A-Z][a-z]{2,8}\s+\d{4})\s*[-–—]\s*(Present|Actual|Actualidad|[A-Z][a-z]{2,8}\s+\d{4})/gi,
+  ];
+  for (const pattern of datePatterns) {
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      const role = match[1].trim();
+      const company = match[2].trim();
+      const period = match[3] + ' - ' + match[4];
+      // Skip if role looks like noise (too short or just numbers)
+      if (role.length > 3 && !/^\d+$/.test(role)) {
+        entries.push({ role, company, period, bullets: [] });
+      }
+    }
+  }
+  return entries;
+}
+
+function extractEducationFromRawText(text) {
+  const entries = [];
+  const patterns = [
+    /(?:licenciatura|bachelor|ingeniería|master|maestría|mba|phd|doctorado|bootcamp|diplomado|técnico|b\.?s\.?|m\.?s\.?)\s+(?:en\s+|in\s+)?(.{3,60}?)\s*[-–—,]\s*(.{3,60}?)\s*\(?\s*(\d{4})\s*[-–—]\s*(\d{4}|present|actual|actualidad)\s*\)?/gi,
+  ];
+  for (const pattern of patterns) {
+    let match;
+    while ((match = pattern.exec(text)) !== null) {
+      entries.push({
+        program: match[0].substring(0, match[0].indexOf(match[3])).replace(/[-–—,]\s*$/, '').trim(),
+        institution: '',
+        period: match[3] + ' - ' + match[4],
+      });
+    }
+  }
+  return entries;
+}
+
+function generateOptimizedCV(cvText, jobText, jobKeywords, strengths, weaknesses, language) {
+  const isES = language === 'es';
+  const parsed = parseCV(cvText);
+  const missingSkills = weaknesses.filter((w) => w.type === 'skill').map((w) => w.keyword);
+  const matchedSkills = strengths.filter((s) => s.type === 'skill').map((s) => s.keyword);
+  const topSkills = [...matchedSkills, ...missingSkills.slice(0, 5)].slice(0, 10);
+  const changes = [];
+
+  // If parser returned sparse data, supplement from raw text
+  let experienceData = parsed.experience.length > 0
+    ? parsed.experience
+    : extractExperienceFromRawText(cvText);
+  let educationData = parsed.education.length > 0
+    ? parsed.education
+    : extractEducationFromRawText(cvText);
+  let skillsFromRaw = Object.keys(parsed.skills).length > 0
+    ? []
+    : extractSkillsFromRawText(cvText);
+
+  // Extract name from raw text if parser missed it
+  let nameFromText = parsed.name;
+  if (!nameFromText) {
+    // Try first non-empty line that looks like a name (2-4 capitalized words)
+    const firstLines = cvText.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+    for (const line of firstLines.slice(0, 5)) {
+      if (/^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+){1,4}$/.test(line) && line.length < 60) {
+        nameFromText = line;
+        break;
+      }
+    }
+  }
+
+  // Build structured output
+  const structured = {
+    name: nameFromText || (isES ? 'Tu Nombre' : 'Your Name'),
+    title: parsed.title || '',
+    contact: { ...parsed.contact },
+    profile: '',
+    experience: experienceData.map(e => ({ ...e, bullets: [...(e.bullets || [])] })),
+    projects: parsed.projects.map(p => ({ ...p, bullets: [...p.bullets] })),
+    skills: {},
+    education: educationData.map(e => ({ ...e })),
+    languages: parsed.languages,
+    competencies: [...parsed.competencies],
+  };
+
+  // Optimize profile: inject top keywords
+  if (parsed.profile) {
+    const keywordsPhrase = topSkills.slice(0, 5).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(', ');
+    if (isES) {
+      structured.profile = `${parsed.profile} Competencias clave: ${keywordsPhrase}.`;
+    } else {
+      structured.profile = `${parsed.profile} Key competencies: ${keywordsPhrase}.`;
+    }
+    changes.push({ section: 'profile', type: 'modified' });
+  } else {
+    // Generate a new profile
+    const keywordsPhrase = topSkills.slice(0, 5).map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(', ');
+    if (isES) {
+      structured.profile = `Profesional con experiencia en ${keywordsPhrase}. Orientado a resultados con capacidad de adaptación a nuevas tecnologías y metodologías.`;
+    } else {
+      structured.profile = `Professional with experience in ${keywordsPhrase}. Results-oriented with ability to adapt to new technologies and methodologies.`;
+    }
+    changes.push({ section: 'profile', type: 'added' });
+  }
+
+  // Optimize skills: reorder with matched first, add missing
+  const allSkillValues = [...Object.values(parsed.skills).flat(), ...skillsFromRaw];
+  const orderedSkills = [];
+  // First: matched skills from job
+  matchedSkills.forEach((s) => {
+    const cap = s.charAt(0).toUpperCase() + s.slice(1);
+    if (!orderedSkills.some((os) => areSynonyms(os, s))) {
+      orderedSkills.push(cap);
+    }
+  });
+  // Then existing skills not yet added
+  allSkillValues.forEach((s) => {
+    if (!orderedSkills.some((os) => areSynonyms(os, s))) {
+      orderedSkills.push(s);
+    }
+  });
+  // Add missing skills
+  const addedSkillsList = [];
+  missingSkills.slice(0, 5).forEach((ms) => {
+    const cap = ms.charAt(0).toUpperCase() + ms.slice(1);
+    if (!orderedSkills.some((os) => areSynonyms(os, ms))) {
+      orderedSkills.push(cap);
+      addedSkillsList.push(cap);
+    }
+  });
+
+  // Group skills into categories
+  if (Object.keys(parsed.skills).length > 1 && !parsed.skills['General'] && skillsFromRaw.length === 0) {
+    // Keep original categories but reorder within them
+    structured.skills = { ...parsed.skills };
+    // Add missing skills to first category or new category
+    if (addedSkillsList.length > 0) {
+      const suggestedKey = isES ? 'Adicionales (de la vacante)' : 'Additional (from job posting)';
+      structured.skills[suggestedKey] = addedSkillsList;
+    }
+  } else {
+    // Single flat list — create sensible categories
+    structured.skills[isES ? 'Tecnologías' : 'Technologies'] = orderedSkills;
+  }
+  if (addedSkillsList.length > 0) {
+    changes.push({ section: 'skills', type: 'modified' });
+  }
+
+  // Add competencies if missing
+  if (structured.competencies.length === 0) {
+    const softSkillKeywords = missingSkills.filter(ms => {
+      const group = findSynonymGroup(ms);
+      if (!group) return false;
+      return group.some(t => /(leadership|teamwork|communication|problem solving|agile|project management|liderazgo|trabajo en equipo|comunicación)/i.test(t));
     });
-    optimizedLines.push(header);
-    optimizedLines.push(allSkills.join(' | '));
-    changes.push({ line: optimizedLines.length - 1, type: 'added' });
-    changes.push({ line: optimizedLines.length, type: 'added' });
+    if (softSkillKeywords.length > 0) {
+      structured.competencies = softSkillKeywords.map(s => s.charAt(0).toUpperCase() + s.slice(1));
+      changes.push({ section: 'competencies', type: 'added' });
+    }
+  }
+
+  // Build plain text version
+  const textLines = [];
+  textLines.push(structured.name.toUpperCase());
+  if (structured.title) textLines.push(structured.title);
+
+  const contactParts = [];
+  if (structured.contact.phone) contactParts.push(structured.contact.phone);
+  if (structured.contact.email) contactParts.push(structured.contact.email);
+  if (structured.contact.location) contactParts.push(structured.contact.location);
+  if (structured.contact.portfolio) contactParts.push(structured.contact.portfolio);
+  if (structured.contact.github) contactParts.push(structured.contact.github);
+  if (structured.contact.linkedin) contactParts.push(structured.contact.linkedin);
+  if (contactParts.length > 0) textLines.push(contactParts.join(' | '));
+
+  textLines.push('');
+  textLines.push('---');
+  textLines.push('');
+
+  textLines.push(isES ? 'PERFIL PROFESIONAL' : 'PROFESSIONAL PROFILE');
+  textLines.push('');
+  textLines.push(structured.profile);
+  textLines.push('');
+  textLines.push('---');
+  textLines.push('');
+
+  if (structured.experience.length > 0) {
+    textLines.push(isES ? 'EXPERIENCIA' : 'EXPERIENCE');
+    textLines.push('');
+    structured.experience.forEach((exp) => {
+      const header = [exp.role, exp.company].filter(Boolean).join(' — ');
+      textLines.push(exp.period ? `${header} | ${exp.period}` : header);
+      exp.bullets.forEach((b) => textLines.push(`• ${b}`));
+      textLines.push('');
+    });
+    textLines.push('---');
+    textLines.push('');
+  }
+
+  if (structured.projects.length > 0) {
+    textLines.push(isES ? 'PROYECTOS' : 'PROJECTS');
+    textLines.push('');
+    structured.projects.forEach((proj) => {
+      const header = [proj.name, proj.stack].filter(Boolean).join(' — ');
+      textLines.push(header);
+      proj.bullets.forEach((b) => textLines.push(`• ${b}`));
+      if (proj.demo) textLines.push(`Demo: ${proj.demo}`);
+      textLines.push('');
+    });
+    textLines.push('---');
+    textLines.push('');
+  }
+
+  textLines.push(isES ? 'HABILIDADES TÉCNICAS' : 'TECHNICAL SKILLS');
+  textLines.push('');
+  Object.entries(structured.skills).forEach(([cat, skills]) => {
+    if (Object.keys(structured.skills).length > 1) {
+      textLines.push(`${cat}: ${skills.join(', ')}`);
+    } else {
+      textLines.push(skills.join(' | '));
+    }
+  });
+  textLines.push('');
+  textLines.push('---');
+  textLines.push('');
+
+  if (structured.education.length > 0) {
+    textLines.push(isES ? 'EDUCACIÓN' : 'EDUCATION');
+    textLines.push('');
+    structured.education.forEach((edu) => {
+      const parts = [edu.program, edu.institution, edu.period].filter(Boolean);
+      textLines.push(parts.join(' — '));
+    });
+    textLines.push('');
+  }
+
+  if (structured.languages) {
+    textLines.push(isES ? 'IDIOMAS' : 'LANGUAGES');
+    textLines.push('');
+    textLines.push(structured.languages);
+    textLines.push('');
+  }
+
+  if (structured.competencies.length > 0) {
+    textLines.push(isES ? 'COMPETENCIAS CLAVE' : 'KEY COMPETENCIES');
+    textLines.push('');
+    textLines.push(structured.competencies.join(' | '));
+    textLines.push('');
   }
 
   return {
-    text: optimizedLines.join('\n'),
+    text: textLines.join('\n'),
+    structured,
     changes,
-    addedSkills: missingSkills.slice(0, 5),
+    addedSkills: addedSkillsList,
     reorderedSkills: matchedSkills,
   };
 }
@@ -993,15 +1450,57 @@ export default function App() {
 
   const canAnalyze = cvText.trim().length >= 50 && jobText.trim().length >= 50;
 
-  const handleFileUpload = useCallback((e) => {
+  const [fileLoading, setFileLoading] = useState(false);
+
+  const handleFileUpload = useCallback(async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      setCvText(ev.target.result);
-    };
-    reader.readAsText(file);
-    e.target.value = '';
+    const ext = file.name.split('.').pop().toLowerCase();
+    setFileLoading(true);
+
+    try {
+      if (ext === 'pdf') {
+        // PDF via pdf.js (loaded from CDN)
+        const pdfjsLib = window.pdfjsLib;
+        if (!pdfjsLib) { alert('Error cargando lector de PDF. Recarga la página.'); return; }
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        const arrayBuffer = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+        let text = '';
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          const content = await page.getTextContent();
+          let lastY = null;
+          for (const item of content.items) {
+            if (lastY !== null && Math.abs(item.transform[5] - lastY) > 5) {
+              text += '\n'; // New line when Y position changes
+            }
+            text += item.str + ' ';
+            lastY = item.transform[5];
+          }
+          text += '\n\n'; // Page break
+        }
+        setCvText(text.trim());
+      } else if (ext === 'docx' || ext === 'doc') {
+        // DOCX via mammoth.js (loaded from CDN)
+        const mammoth = window.mammoth;
+        if (!mammoth) { alert('Error cargando lector de DOCX. Recarga la página.'); return; }
+        const arrayBuffer = await file.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        setCvText(result.value.trim());
+      } else {
+        // TXT or other text files
+        const reader = new FileReader();
+        reader.onload = (ev) => setCvText(ev.target.result);
+        reader.readAsText(file);
+      }
+    } catch (err) {
+      alert('Error al leer el archivo. Intenta con otro formato o pega el texto manualmente.');
+      console.error(err);
+    } finally {
+      setFileLoading(false);
+      e.target.value = '';
+    }
   }, []);
 
   const loadExample = useCallback(() => {
@@ -1047,16 +1546,301 @@ export default function App() {
     });
   }, [results]);
 
-  const handleDownload = useCallback(() => {
+  // Translation map for section headers and common phrases
+  const TRANSLATION_MAP = {
+    esToEn: {
+      'PERFIL PROFESIONAL': 'PROFESSIONAL PROFILE',
+      'EXPERIENCIA': 'EXPERIENCE',
+      'PROYECTOS': 'PROJECTS',
+      'HABILIDADES TÉCNICAS': 'TECHNICAL SKILLS',
+      'EDUCACIÓN': 'EDUCATION',
+      'IDIOMAS': 'LANGUAGES',
+      'COMPETENCIAS CLAVE': 'KEY COMPETENCIES',
+      'CERTIFICACIONES': 'CERTIFICATIONS',
+      'Competencias clave': 'Key competencies',
+      'Profesional con experiencia en': 'Professional with experience in',
+      'Orientado a resultados con capacidad de adaptación a nuevas tecnologías y metodologías': 'Results-oriented with ability to adapt to new technologies and methodologies',
+      'Presente': 'Present', 'Actual': 'Present', 'Actualidad': 'Present',
+      'Español nativo': 'Native Spanish', 'Inglés': 'English',
+      'Disponible': 'Available', 'Remoto': 'Remote',
+      'Tecnologías': 'Technologies', 'Adicionales (de la vacante)': 'Additional (from job posting)',
+      'Otros': 'Others',
+    },
+    enToEs: {
+      'PROFESSIONAL PROFILE': 'PERFIL PROFESIONAL',
+      'EXPERIENCE': 'EXPERIENCIA',
+      'PROJECTS': 'PROYECTOS',
+      'TECHNICAL SKILLS': 'HABILIDADES TÉCNICAS',
+      'EDUCATION': 'EDUCACIÓN',
+      'LANGUAGES': 'IDIOMAS',
+      'KEY COMPETENCIES': 'COMPETENCIAS CLAVE',
+      'CERTIFICATIONS': 'CERTIFICACIONES',
+      'Key competencies': 'Competencias clave',
+      'Professional with experience in': 'Profesional con experiencia en',
+      'Results-oriented with ability to adapt to new technologies and methodologies': 'Orientado a resultados con capacidad de adaptación a nuevas tecnologías y metodologías',
+      'Present': 'Presente',
+      'Native Spanish': 'Español nativo', 'English': 'Inglés',
+      'Available': 'Disponible', 'Remote': 'Remoto',
+      'Technologies': 'Tecnologías', 'Additional (from job posting)': 'Adicionales (de la vacante)',
+      'Others': 'Otros',
+    },
+  };
+
+  const translateStructured = useCallback((structured, targetLang) => {
+    const map = targetLang === 'en' ? TRANSLATION_MAP.esToEn : TRANSLATION_MAP.enToEs;
+    const applyMap = (text) => {
+      let result = text;
+      Object.entries(map).forEach(([from, to]) => {
+        result = result.replace(new RegExp(from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), to);
+      });
+      return result;
+    };
+
+    return {
+      ...structured,
+      profile: applyMap(structured.profile),
+      experience: structured.experience.map(e => ({
+        ...e,
+        bullets: e.bullets.map(b => applyMap(b)),
+      })),
+      projects: structured.projects.map(p => ({
+        ...p,
+        bullets: p.bullets.map(b => applyMap(b)),
+      })),
+      skills: Object.fromEntries(
+        Object.entries(structured.skills).map(([cat, skills]) => [applyMap(cat), skills])
+      ),
+      education: structured.education.map(e => ({
+        ...e,
+        program: applyMap(e.program),
+      })),
+      languages: applyMap(structured.languages),
+      competencies: structured.competencies.map(c => applyMap(c)),
+    };
+  }, []);
+
+  const buildPDFHtml = useCallback((data, lang, format) => {
+    const isATS = format === 'ats';
+    const fontFamily = "'Calibri', 'Helvetica Neue', Arial, sans-serif";
+    const headerColor = isATS ? '#333' : '#2D3748';
+    const borderStyle = isATS ? '1.5px solid #333' : '2px solid #4F46E5';
+    const sectionBorder = isATS ? '1px solid #ccc' : '1px solid #CBD5E0';
+
+    const isEN = lang === 'en';
+    const labels = {
+      profile: isEN ? 'PROFESSIONAL PROFILE' : 'PERFIL PROFESIONAL',
+      experience: isEN ? 'EXPERIENCE' : 'EXPERIENCIA',
+      projects: isEN ? 'PROJECTS' : 'PROYECTOS',
+      skills: isEN ? 'TECHNICAL SKILLS' : 'HABILIDADES TÉCNICAS',
+      education: isEN ? 'EDUCATION' : 'EDUCACIÓN',
+      languages: isEN ? 'LANGUAGES' : 'IDIOMAS',
+      competencies: isEN ? 'KEY COMPETENCIES' : 'COMPETENCIAS CLAVE',
+    };
+
+    const esc = (t) => (t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    let html = `<div style="font-family: ${fontFamily}; color: #333; max-width: 100%; font-size: 11pt; line-height: 1.4;">`;
+
+    // Name
+    html += `<h1 style="font-size: 20pt; font-weight: 700; color: #111; margin: 0 0 2px; border: none; padding: 0;">${esc(data.name)}</h1>`;
+
+    // Title
+    if (data.title) {
+      html += `<div style="font-size: 11pt; color: #555; margin: 0 0 4px;">${esc(data.title)}</div>`;
+    }
+
+    // Contact line
+    const contactParts = [data.contact.phone, data.contact.email, data.contact.location, data.contact.portfolio, data.contact.github, data.contact.linkedin].filter(Boolean);
+    if (contactParts.length > 0) {
+      html += `<div style="font-size: 9pt; color: #666; margin: 0 0 12px;">${contactParts.map(esc).join(' | ')}</div>`;
+    }
+
+    // Main separator
+    html += `<hr style="border: none; border-top: ${borderStyle}; margin: 0 0 12px;" />`;
+
+    // Section header helper
+    const sectionH2 = (title) => `<h2 style="font-size: 11pt; font-weight: 700; color: ${headerColor}; text-transform: uppercase; letter-spacing: 1px; border-bottom: ${sectionBorder}; padding-bottom: 3px; margin: 14px 0 8px;">${esc(title)}</h2>`;
+
+    // Profile
+    if (data.profile) {
+      html += sectionH2(labels.profile);
+      html += `<p style="font-size: 10pt; margin: 0 0 12px; line-height: 1.5;">${esc(data.profile)}</p>`;
+    }
+
+    // Experience
+    if (data.experience.length > 0) {
+      html += sectionH2(labels.experience);
+      data.experience.forEach((exp) => {
+        html += '<div style="margin-bottom: 10px;">';
+        const roleCompany = [exp.role, exp.company].filter(Boolean).join(' — ');
+        html += '<div style="display: flex; justify-content: space-between; align-items: baseline;">';
+        html += `<strong style="font-size: 10.5pt;">${esc(roleCompany)}</strong>`;
+        if (exp.period) {
+          html += `<span style="font-size: 9.5pt; color: #666; white-space: nowrap; margin-left: 12px;">${esc(exp.period)}</span>`;
+        }
+        html += '</div>';
+        if (exp.bullets.length > 0) {
+          html += '<ul style="margin: 4px 0 0 16px; padding: 0; font-size: 10pt; line-height: 1.5;">';
+          exp.bullets.forEach((b) => {
+            html += `<li style="margin-bottom: 2px;">${esc(b)}</li>`;
+          });
+          html += '</ul>';
+        }
+        html += '</div>';
+      });
+    }
+
+    // Projects
+    if (data.projects.length > 0) {
+      html += sectionH2(labels.projects);
+      data.projects.forEach((proj) => {
+        html += '<div style="margin-bottom: 10px;">';
+        const projHeader = [proj.name, proj.stack].filter(Boolean).join(' — ');
+        html += `<strong style="font-size: 10.5pt;">${esc(projHeader)}</strong>`;
+        if (proj.bullets.length > 0) {
+          html += '<ul style="margin: 4px 0 0 16px; padding: 0; font-size: 10pt; line-height: 1.5;">';
+          proj.bullets.forEach((b) => {
+            html += `<li style="margin-bottom: 2px;">${esc(b)}</li>`;
+          });
+          html += '</ul>';
+        }
+        if (proj.demo) {
+          html += `<div style="font-size: 9pt; color: #666; margin-top: 2px;">Demo: ${esc(proj.demo)}</div>`;
+        }
+        html += '</div>';
+      });
+    }
+
+    // Skills
+    if (Object.keys(data.skills).length > 0) {
+      html += sectionH2(labels.skills);
+      const skillEntries = Object.entries(data.skills);
+      if (skillEntries.length === 1 && (skillEntries[0][0] === 'General' || skillEntries[0][0] === 'Tecnologías' || skillEntries[0][0] === 'Technologies')) {
+        // Single flat list
+        html += `<p style="font-size: 10pt; margin: 0 0 8px; line-height: 1.6;">${skillEntries[0][1].map(esc).join(' | ')}</p>`;
+      } else {
+        // Categorized table
+        html += '<table style="width: 100%; font-size: 10pt; border-collapse: collapse; margin-bottom: 8px;">';
+        skillEntries.forEach(([cat, skills]) => {
+          html += '<tr>';
+          html += `<td style="font-weight: 600; vertical-align: top; padding: 3px 12px 3px 0; white-space: nowrap; width: 1%;">${esc(cat)}</td>`;
+          html += `<td style="padding: 3px 0; color: #444;">${skills.map(esc).join(', ')}</td>`;
+          html += '</tr>';
+        });
+        html += '</table>';
+      }
+    }
+
+    // Education
+    if (data.education.length > 0) {
+      html += sectionH2(labels.education);
+      html += '<table style="width: 100%; font-size: 10pt; border-collapse: collapse; margin-bottom: 8px;">';
+      data.education.forEach((edu) => {
+        html += '<tr>';
+        if (edu.period) {
+          html += `<td style="padding: 3px 12px 3px 0; white-space: nowrap; color: #666; width: 1%;">${esc(edu.period)}</td>`;
+        }
+        html += `<td style="padding: 3px 0;"><strong>${esc(edu.program)}</strong>${edu.institution ? ' — ' + esc(edu.institution) : ''}</td>`;
+        html += '</tr>';
+      });
+      html += '</table>';
+    }
+
+    // Languages
+    if (data.languages) {
+      html += sectionH2(labels.languages);
+      html += `<p style="font-size: 10pt; margin: 0 0 8px;">${esc(data.languages)}</p>`;
+    }
+
+    // Competencies
+    if (data.competencies.length > 0) {
+      html += sectionH2(labels.competencies);
+      html += `<p style="font-size: 10pt; margin: 0 0 8px;">${data.competencies.map(esc).join(' | ')}</p>`;
+    }
+
+    html += '</div>';
+    return html;
+  }, []);
+
+  const handleDownloadPDF = useCallback((lang, format) => {
     if (!results) return;
-    const blob = new Blob([results.optimizedCV.text], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'cv-optimizado.txt';
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [results]);
+    const structured = results.optimizedCV.structured;
+    const isOriginal = format === 'original';
+
+    let data;
+    if (isOriginal) {
+      // For "original format", re-parse the original CV and just inject missing keywords into skills
+      const originalParsed = parseCV(cvText);
+      const addedSkills = results.optimizedCV.addedSkills || [];
+      // Merge added skills into original skills
+      const origSkills = { ...originalParsed.skills };
+      const allOrigSkillValues = Object.values(origSkills).flat();
+      const toAdd = addedSkills.filter(s => !allOrigSkillValues.some(os => areSynonyms(os, s)));
+      if (toAdd.length > 0) {
+        const firstKey = Object.keys(origSkills)[0];
+        if (firstKey) {
+          origSkills[firstKey] = [...origSkills[firstKey], ...toAdd];
+        } else {
+          origSkills[language === 'es' ? 'Habilidades' : 'Skills'] = toAdd;
+        }
+      }
+      data = {
+        name: originalParsed.name,
+        title: originalParsed.title,
+        contact: originalParsed.contact,
+        profile: originalParsed.profile || structured.profile,
+        experience: originalParsed.experience,
+        projects: originalParsed.projects,
+        skills: origSkills,
+        education: originalParsed.education,
+        languages: originalParsed.languages,
+        competencies: originalParsed.competencies,
+      };
+    } else {
+      data = structured;
+    }
+
+    // Translate if needed
+    if (lang !== language) {
+      data = translateStructured(data, lang);
+    }
+
+    const html = buildPDFHtml(data, lang, format === 'original' ? 'ats' : format);
+
+    // Generate PDF
+    const container = document.createElement('div');
+    container.innerHTML = html;
+    container.style.width = '210mm';
+    container.style.padding = '15mm';
+    container.style.background = '#fff';
+    document.body.appendChild(container);
+
+    const isATS = format === 'ats';
+    const opt = {
+      margin: 0,
+      filename: lang === 'es'
+        ? (isATS ? 'CV-Optimizado-ATS.pdf' : (isOriginal ? 'CV-Formato-Original.pdf' : 'CV-Optimizado.pdf'))
+        : (isATS ? 'Optimized-CV-ATS.pdf' : (isOriginal ? 'CV-Original-Format.pdf' : 'Optimized-CV.pdf')),
+      image: { type: 'jpeg', quality: 0.98 },
+      html2canvas: { scale: 2, useCORS: true },
+      jsPDF: { unit: 'mm', format: 'letter', orientation: 'portrait' },
+      pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
+    };
+
+    window.html2pdf().set(opt).from(container).save().then(() => {
+      document.body.removeChild(container);
+    }).catch(() => {
+      document.body.removeChild(container);
+      // Fallback to txt
+      const blob = new Blob([results.optimizedCV.text], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'cv-optimizado.txt';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }, [results, language, cvText, translateStructured, buildPDFHtml]);
 
   const loadingLabels = isES
     ? ['Extrayendo keywords...', 'Analizando experiencia...', 'Calculando match...', 'Generando CV optimizado...']
@@ -1194,7 +1978,7 @@ export default function App() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".txt,.text"
+                  accept=".txt,.text,.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   onChange={handleFileUpload}
                   style={{ display: 'none' }}
                 />
@@ -1211,7 +1995,7 @@ export default function App() {
                     fontSize: 12,
                   }}
                 >
-                  {isES ? 'Subir archivo' : 'Upload file'} (.txt)
+                  {fileLoading ? (isES ? 'Leyendo...' : 'Reading...') : (isES ? 'Subir archivo' : 'Upload file')} (.pdf, .docx, .txt)
                 </button>
                 {cvText.length > 0 && (
                   <span style={{ fontSize: 12, color: COLORS.textMuted, alignSelf: 'center' }}>
@@ -1516,42 +2300,42 @@ export default function App() {
               {/* TAB: Optimized CV */}
               {activeTab === 'optimized' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    <button
-                      onClick={handleCopy}
-                      style={{
-                        padding: '8px 20px',
-                        background: copied ? COLORS.green : COLORS.accent,
-                        color: '#fff',
-                        border: 'none',
-                        borderRadius: 8,
-                        cursor: 'pointer',
-                        fontFamily: 'DM Sans',
-                        fontWeight: 600,
-                        fontSize: 13,
-                        transition: 'all 0.2s',
-                      }}
-                    >
-                      {copied
-                        ? (isES ? 'Copiado!' : 'Copied!')
-                        : (isES ? 'Copiar CV' : 'Copy CV')}
-                    </button>
-                    <button
-                      onClick={handleDownload}
-                      style={{
-                        padding: '8px 20px',
-                        background: 'transparent',
-                        color: COLORS.accent,
-                        border: `1px solid ${COLORS.accent}`,
-                        borderRadius: 8,
-                        cursor: 'pointer',
-                        fontFamily: 'DM Sans',
-                        fontWeight: 600,
-                        fontSize: 13,
-                      }}
-                    >
-                      {isES ? 'Descargar .txt' : 'Download .txt'}
-                    </button>
+                  {/* Download options */}
+                  <div style={{
+                    background: COLORS.bgCard, border: `1px solid ${COLORS.border}`,
+                    borderRadius: 12, padding: 16,
+                  }}>
+                    <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.textLight, marginBottom: 12 }}>
+                      {isES ? 'Descargar CV Optimizado' : 'Download Optimized CV'}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button onClick={handleCopy} style={{
+                        padding: '8px 16px', background: copied ? COLORS.green : COLORS.accent,
+                        color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer',
+                        fontFamily: 'DM Sans', fontWeight: 600, fontSize: 12, transition: 'all 0.2s',
+                      }}>
+                        {copied ? (isES ? 'Copiado!' : 'Copied!') : (isES ? 'Copiar texto' : 'Copy text')}
+                      </button>
+                      <button onClick={() => handleDownloadPDF('es', 'ats')} style={{
+                        padding: '8px 16px', background: 'transparent', color: COLORS.accent,
+                        border: `1px solid ${COLORS.accent}`, borderRadius: 8, cursor: 'pointer',
+                        fontFamily: 'DM Sans', fontWeight: 600, fontSize: 12,
+                      }}>
+                        PDF Español (ATS)
+                      </button>
+                      <button onClick={() => handleDownloadPDF('en', 'ats')} style={{
+                        padding: '8px 16px', background: 'transparent', color: COLORS.accent,
+                        border: `1px solid ${COLORS.accent}`, borderRadius: 8, cursor: 'pointer',
+                        fontFamily: 'DM Sans', fontWeight: 600, fontSize: 12,
+                      }}>
+                        PDF English (ATS)
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 11, color: COLORS.textDim, marginTop: 8, lineHeight: 1.5 }}>
+                      {isES
+                        ? 'ATS = Formato optimizado para sistemas de seguimiento de candidatos. Sin columnas, sin gráficos, tipografía limpia.'
+                        : 'ATS = Format optimized for Applicant Tracking Systems. No columns, no graphics, clean typography.'}
+                    </div>
                   </div>
 
                   {/* Legend */}
@@ -1560,44 +2344,23 @@ export default function App() {
                     <span><span style={{ display: 'inline-block', width: 12, height: 12, background: COLORS.yellowBg, border: `1px solid ${COLORS.yellowBorder}`, borderRadius: 3, marginRight: 4, verticalAlign: 'middle' }} /> {isES ? 'Modificado' : 'Modified'}</span>
                   </div>
 
-                  {/* Optimized CV text */}
-                  <div style={{
-                    background: COLORS.bgCard,
-                    border: `1px solid ${COLORS.border}`,
-                    borderRadius: 10,
-                    padding: 20,
-                    fontFamily: "'DM Mono', monospace",
-                    fontSize: 13,
-                    lineHeight: 1.7,
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                  }}>
-                    {results.optimizedCV.text.split('\n').map((line, idx) => {
-                      const change = results.optimizedCV.changes.find((c) => c.line === idx + 1);
-                      let bg = 'transparent';
-                      let borderLeft = 'none';
-                      if (change) {
-                        if (change.type === 'added') {
-                          bg = COLORS.greenBg;
-                          borderLeft = `3px solid ${COLORS.green}`;
-                        } else if (change.type === 'modified') {
-                          bg = COLORS.yellowBg;
-                          borderLeft = `3px solid ${COLORS.yellow}`;
-                        }
-                      }
-                      return (
-                        <div key={idx} style={{
-                          background: bg,
-                          borderLeft,
-                          padding: change ? '2px 8px' : '0 8px',
-                          marginLeft: change ? -8 : 0,
-                          borderRadius: change ? 4 : 0,
-                        }}>
-                          {line || '\u00A0'}
-                        </div>
-                      );
-                    })}
-                  </div>
+                  {/* HTML Preview — matches PDF output */}
+                  {(() => {
+                    const s = results.optimizedCV.structured;
+                    const previewHtml = buildPDFHtml(s, language, 'ats');
+                    return (
+                      <div style={{
+                        background: '#fff',
+                        borderRadius: 10,
+                        padding: '32px 36px',
+                        boxShadow: '0 2px 16px rgba(0,0,0,0.25)',
+                        maxWidth: 720,
+                        margin: '0 auto',
+                      }}>
+                        <div dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                      </div>
+                    );
+                  })()}
 
                   {/* Added skills note */}
                   {results.optimizedCV.addedSkills.length > 0 && (
@@ -1670,12 +2433,27 @@ export default function App() {
                         overflowY: 'auto',
                       }}>
                         {results.optimizedCV.text.split('\n').map((line, idx) => {
-                          const change = results.optimizedCV.changes.find((c) => c.line === idx + 1);
+                          // Highlight lines that belong to changed sections
+                          const changedSections = results.optimizedCV.changes.map(c => c.section);
+                          const sectionLabels = ['PERFIL PROFESIONAL', 'PROFESSIONAL PROFILE', 'HABILIDADES', 'TECHNICAL SKILLS', 'HABILIDADES TÉCNICAS', 'COMPETENCIAS CLAVE', 'KEY COMPETENCIES'];
                           let bg = 'transparent';
                           let color = COLORS.text;
-                          if (change) {
-                            bg = change.type === 'added' ? COLORS.greenBg : COLORS.yellowBg;
-                            color = change.type === 'added' ? COLORS.green : COLORS.yellow;
+                          // Simple approach: highlight lines that contain section-relevant content
+                          const trimmedLine = line.trim();
+                          const isSeparator = trimmedLine === '---' || trimmedLine === '';
+                          if (!isSeparator && trimmedLine.length > 0) {
+                            // Check if this line is in a changed section by tracking current section
+                            if (changedSections.includes('profile') && (
+                              /^(PERFIL PROFESIONAL|PROFESSIONAL PROFILE)$/i.test(trimmedLine) ||
+                              (idx > 0 && /Competencias clave|Key competencies/i.test(line))
+                            )) {
+                              bg = COLORS.yellowBg;
+                              color = COLORS.yellow;
+                            }
+                            if (changedSections.includes('skills') && results.optimizedCV.addedSkills.some(s => line.toLowerCase().includes(s.toLowerCase()))) {
+                              bg = COLORS.greenBg;
+                              color = COLORS.green;
+                            }
                           }
                           return (
                             <div key={idx} style={{ background: bg, color, padding: '1px 4px', borderRadius: 2 }}>
